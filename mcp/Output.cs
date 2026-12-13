@@ -199,23 +199,35 @@ public sealed class Output
         return d;
     }
 
+    [Obsolete("Use PutAsync.")]
+    public Task<JsonNode?> Put(Caller c, string bench) =>
+        PutAsync(c, bench);
+
     /// <summary>output_put on the workbench bench, after Check.</summary>
-    public Task<JsonNode?> Put(Caller c, string bench)
+    public Task<JsonNode?> PutAsync(Caller c, string bench)
     {
         Check();
         return c("output_put", new Dictionary<string, object?> { ["bench"] = bench, ["output"] = Spec() });
     }
 
+    [Obsolete("Use PutOutputsAsync.")]
+    public static Task<JsonNode?> PutOutputs(Caller c, string bench, IEnumerable<Output> outputs, bool allOrNothing = false) =>
+        PutOutputsAsync(c, bench, outputs, allOrNothing);
+
     /// <summary>output_put_many: several outputs at one instant.</summary>
-    public static Task<JsonNode?> PutOutputs(Caller c, string bench, IEnumerable<Output> outputs, bool allOrNothing = false)
+    public static Task<JsonNode?> PutOutputsAsync(Caller c, string bench, IEnumerable<Output> outputs, bool allOrNothing = false)
     {
         var specs = new JsonArray();
         foreach (var o in outputs) specs.Add(o.Check().Spec());
         return c("output_put_many", new Dictionary<string, object?> { ["bench"] = bench, ["outputs"] = specs, ["all_or_nothing"] = allOrNothing });
     }
 
+    [Obsolete("Use SetMeaningAsync.")]
+    public static Task<JsonNode?> SetMeaning(Caller c, string bench, string model, string output, OutputMeaning m, (double Lo, double Hi)? range = null) =>
+        SetMeaningAsync(c, bench, model, output, m, range);
+
     /// <summary>output_meaning_set: the person's meaning of model's output on the workbench bench.</summary>
-    public static Task<JsonNode?> SetMeaning(Caller c, string bench, string model, string output, OutputMeaning m, (double Lo, double Hi)? range = null)
+    public static Task<JsonNode?> SetMeaningAsync(Caller c, string bench, string model, string output, OutputMeaning m, (double Lo, double Hi)? range = null)
     {
         m.Check(range);
         return c("output_meaning_set", new Dictionary<string, object?> { ["bench"] = bench, ["model"] = model, ["output"] = output, ["meaning"] = m.Doc() });

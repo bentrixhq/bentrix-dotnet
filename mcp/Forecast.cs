@@ -122,11 +122,19 @@ public sealed class Forecast
         return d;
     }
 
+    [Obsolete("Use PutAsync.")]
+    public Task<JsonNode?> Put(Caller c, string bench) =>
+        PutAsync(c, bench);
+
     /// <summary>forecast_put on the workbench bench: its arrival, its state, where it stands on each chart.</summary>
-    public Task<JsonNode?> Put(Caller c, string bench) => c("forecast_put", new Dictionary<string, object?> { ["bench"] = bench, ["forecast"] = Spec() });
+    public Task<JsonNode?> PutAsync(Caller c, string bench) => c("forecast_put", new Dictionary<string, object?> { ["bench"] = bench, ["forecast"] = Spec() });
+
+    [Obsolete("Use PutManyAsync.")]
+    public static Task<JsonNode?> PutMany(Caller c, string bench, IEnumerable<Forecast> fs, bool allOrNothing = false) =>
+        PutManyAsync(c, bench, fs, allOrNothing);
 
     /// <summary>forecast_put_many: several markets and models at one instant.</summary>
-    public static Task<JsonNode?> PutMany(Caller c, string bench, IEnumerable<Forecast> fs, bool allOrNothing = false)
+    public static Task<JsonNode?> PutManyAsync(Caller c, string bench, IEnumerable<Forecast> fs, bool allOrNothing = false)
     {
         var specs = new JsonArray();
         foreach (var f in fs) specs.Add(f.Spec());
@@ -137,11 +145,15 @@ public sealed class Forecast
     private static long Whole(JsonValue v) =>
         v.TryGetValue<long>(out var l) ? l : v.TryGetValue<int>(out var i) ? i : (long)double.Parse(v.ToJsonString(), System.Globalization.CultureInfo.InvariantCulture);
 
+    [Obsolete("Use EvalStartedAsync.")]
+    public static Task<long> EvalStarted(Caller c, JsonNode made, long timeoutMs = 60000, int idleLimit = 0) =>
+        EvalStartedAsync(c, made, timeoutMs, idleLimit);
+
     /// <summary>The run to drive, from forecast_eval_make's answer: its eval at once, or - over days the workbench's
     /// laboratory does not hold - the person's answer on the sheet, watched on EvalEvent: started answers the run's id;
     /// declined throws DeclinedByThePerson; failed throws EvalFailed. No tool answers the sheet. idleLimit waits in a
     /// row with no move of this ask end the watch (never, when 0).</summary>
-    public static async Task<long> EvalStarted(Caller c, JsonNode made, long timeoutMs = 60000, int idleLimit = 0)
+    public static async Task<long> EvalStartedAsync(Caller c, JsonNode made, long timeoutMs = 60000, int idleLimit = 0)
     {
         if (made["eval"] is JsonValue e) return Whole(e);
         var ask = made["ask"]?.GetValue<string>() ?? "";
@@ -152,7 +164,7 @@ public sealed class Forecast
         uri = uri.Split('{', '?')[0];
         for (var idle = 0; idleLimit == 0 || idle < idleLimit;)
         {
-            var page = await c("wait_for", new Dictionary<string, object?> { ["uri"] = uri, ["after"] = cursor, ["timeout_ms"] = timeoutMs });
+            var page = await c("wait_for", new Dictionary<string, object?> { ["uri"] = uri, ["after"] = cursor, ["timeout_ms"] = timeoutMs }).ConfigureAwait(false);
             if (page?["next"] is JsonValue n) cursor = n.GetValue<string>();
             var moved = false;
             if (page?["items"] is JsonArray items)

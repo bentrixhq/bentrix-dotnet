@@ -50,7 +50,11 @@ public sealed class Answer
 /// </summary>
 public interface IDoor
 {
-    Task<JsonNode?> Call(string name, IDictionary<string, object?>? args = null, CancellationToken ct = default);
+    Task<JsonNode?> CallAsync(string name, IDictionary<string, object?>? args = null, CancellationToken ct = default);
+
+    /// <summary>The old spelling of <see cref="CallAsync"/>, one MINOR: a door written against it keeps compiling only by implementing the new name.</summary>
+    [Obsolete("Use CallAsync.")]
+    Task<JsonNode?> Call(string name, IDictionary<string, object?>? args = null, CancellationToken ct = default) => CallAsync(name, args, ct);
 }
 
 /// <summary>The engine in this process as a door: <c>Bench.Open(new LocalDoor(local))</c>.</summary>
@@ -60,7 +64,7 @@ public sealed class LocalDoor : IDoor
 
     public LocalDoor(global::Bentrix.Local local) => _local = local;
 
-    public Task<JsonNode?> Call(string name, IDictionary<string, object?>? args = null, CancellationToken ct = default)
+    public Task<JsonNode?> CallAsync(string name, IDictionary<string, object?>? args = null, CancellationToken ct = default)
     {
         var plain = args?.Where(kv => kv.Value is not null).ToDictionary(kv => kv.Key, kv => kv.Value);
         return Task.FromResult(_local.Call(name, plain));
@@ -86,9 +90,9 @@ public sealed class Bench
     }
 
     /// <summary>A workbench: the one named (its name or its address), else the selected one, else the first.</summary>
-    public static async Task<Bench> Open(IDoor client, string? name = null, bool raiseRefusals = false, CancellationToken ct = default)
+    public static async Task<Bench> OpenAsync(IDoor client, string? name = null, bool raiseRefusals = false, CancellationToken ct = default)
     {
-        var state = await client.Call("get_state", null, ct);
+        var state = await client.CallAsync("get_state", null, ct).ConfigureAwait(false);
         // A laboratory's workbenches, then a REAL account's (paper among them).
         var every = new[] { "laboratories", "accounts" }
             .SelectMany(area => state?[area]?.AsArray() ?? new JsonArray())
@@ -115,12 +119,19 @@ public sealed class Bench
         return Pick(every.FirstOrDefault(b => selected is not null && b["uri"]?.GetValue<string>() == selected) ?? every[0]);
     }
 
+    [Obsolete("Use OpenAsync.")]
+    public static Task<Bench> Open(IDoor client, string? name = null, bool raiseRefusals = false, CancellationToken ct = default) =>
+        OpenAsync(client, name, raiseRefusals, ct);
+
+    [Obsolete("Use GetMarketsAsync.")]
+    public Task<List<string>> Markets(CancellationToken ct = default) => GetMarketsAsync(ct);
+
     /// <summary>The workbench's markets.</summary>
-    public async Task<List<string>> Markets(CancellationToken ct = default)
+    public async Task<List<string>> GetMarketsAsync(CancellationToken ct = default)
     {
         if (_markets is null)
         {
-            var state = await ReadUri(Uri, ct);
+            var state = await ReadUri(Uri, ct).ConfigureAwait(false);
             _markets = (state?["markets"]?.AsArray() ?? new JsonArray())
                 .Select(m => m is JsonValue v ? v.GetValue<string>() : m!["symbol"]!.GetValue<string>())
                 .ToList();
@@ -130,7 +141,7 @@ public sealed class Bench
 
     // Every read through the resource_read tool: a door is anything with Call, the connection or the engine's own.
     private Task<JsonNode?> ReadUri(string uri, CancellationToken ct) =>
-        _c.Call("resource_read", new Dictionary<string, object?> { ["uri"] = uri }, ct);
+        _c.CallAsync("resource_read", new Dictionary<string, object?> { ["uri"] = uri }, ct);
 
     // A workbench with no engine mounted (a clone, through the application) is selected - the window shows it, which is
     // how Bentrix mounts one - and waited for, at most a minute.
@@ -141,18 +152,18 @@ public sealed class Bench
             return;
         }
         _mounted = true;
-        if ((await ReadUri(Uri, ct))?["engine"]?.GetValue<string>() != "none")
+        if ((await ReadUri(Uri, ct).ConfigureAwait(false))?["engine"]?.GetValue<string>() != "none")
         {
             return;
         }
-        await _c.Call("select_bench", new Dictionary<string, object?> { ["bench"] = Uri }, ct);
+        await _c.CallAsync("select_bench", new Dictionary<string, object?> { ["bench"] = Uri }, ct).ConfigureAwait(false);
         for (var i = 0; i < 600; i++)
         {
-            if ((await ReadUri(Uri, ct))?["engine"]?.GetValue<string>() != "none")
+            if ((await ReadUri(Uri, ct).ConfigureAwait(false))?["engine"]?.GetValue<string>() != "none")
             {
                 return;
             }
-            await Task.Delay(100, ct);
+            await Task.Delay(100, ct).ConfigureAwait(false);
         }
     }
 
@@ -162,7 +173,7 @@ public sealed class Bench
         {
             return symbol;
         }
-        var markets = await Markets(ct);
+        var markets = await GetMarketsAsync(ct).ConfigureAwait(false);
         if (markets.Count == 1)
         {
             return markets[0];
@@ -174,10 +185,19 @@ public sealed class Bench
     {
         null => null,
         JsonNode n when n["ticket"] is JsonNode k => k.GetValue<long>(),
+        global::Bentrix.Mcp.Position p => p.Ticket,
+        global::Bentrix.Mcp.Order o => o.Ticket,
         long l => l,
         int i => i,
         _ => Convert.ToInt64(t),
     };
+
+    // What the old `object` forwarders turn a ticket or a moment into, for the core that takes a whole number.
+    private static long TicketNumber(object? t) => TicketOf(t) ?? throw new ArgumentNullException(nameof(t));
+
+    private static long MomentNumber(object? t) => MomentOf(t) ?? throw new ArgumentNullException(nameof(t));
+
+    private static DateTimeOffset? MomentOrNone(object? t) => MomentOf(t) is long ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null;
 
     private static long? MomentOf(object? t) => t switch
     {
@@ -209,7 +229,7 @@ public sealed class Bench
         string? after = null;
         while (true)
         {
-            var page = await Read(tail, after, ct);
+            var page = await Read(tail, after, ct).ConfigureAwait(false);
             var items = page?["items"]?.AsArray() ?? new JsonArray();
             if (items.Count == 0)
             {
@@ -233,19 +253,19 @@ public sealed class Bench
     /// </summary>
     private async Task<JsonObject?> StepTo(string interval, string symbol, CancellationToken ct)
     {
-        var stood = (await ReadUri(Uri, ct))?["cursor_ms"]?.GetValue<long>();
-        var q = QuoteOf(await Read("quotes", null, ct), symbol);
+        var stood = (await ReadUri(Uri, ct).ConfigureAwait(false))?["cursor_ms"]?.GetValue<long>();
+        var q = QuoteOf(await Read("quotes", null, ct).ConfigureAwait(false), symbol);
         if (q?["at_ms"] is null)
         {
-            await _c.Call("replay_step", new Dictionary<string, object?> { ["bench"] = Uri, ["unit"] = "tick", ["n"] = 1 }, ct);
+            await _c.CallAsync("replay_step", new Dictionary<string, object?> { ["bench"] = Uri, ["unit"] = "tick", ["n"] = 1 }, ct).ConfigureAwait(false);
         }
-        var moved = await _c.Call("replay_step", new Dictionary<string, object?> { ["bench"] = Uri, ["unit"] = "candle", ["n"] = 1, ["timeframe"] = interval }, ct);
+        var moved = await _c.CallAsync("replay_step", new Dictionary<string, object?> { ["bench"] = Uri, ["unit"] = "candle", ["n"] = 1, ["timeframe"] = interval }, ct).ConfigureAwait(false);
         var now = moved?["cursor_ms"]?.GetValue<long>();
         if (now is null || now == stood)
         {
             return null;
         }
-        var got = await _c.Call("bars_window", new Dictionary<string, object?> { ["bench"] = Uri, ["symbol"] = symbol, ["frames"] = new JsonArray(interval), ["limit"] = 1 }, ct);
+        var got = await _c.CallAsync("bars_window", new Dictionary<string, object?> { ["bench"] = Uri, ["symbol"] = symbol, ["frames"] = new JsonArray(interval), ["limit"] = 1 }, ct).ConfigureAwait(false);
         var rows = got?["markets"]?[symbol]?[interval]?["rows"]?.AsArray() ?? new JsonArray();
         if (rows.Count > 0 && rows[^1] is JsonArray r)
         {
@@ -255,314 +275,528 @@ public sealed class Bench
     }
 
     /// <summary>A market buy of lots; sl and tp as prices.</summary>
-    public async Task<Answer> Buy(double lots, string? symbol = null, double? sl = null, double? tp = null, string? tag = null, long? group = null, CancellationToken ct = default)
+    public async Task<Answer> BuyAsync(double lots, string? symbol = null, double? sl = null, double? tp = null, string? tag = null, long? group = null, CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
         a["side"] = JsonNode.Parse("\"buy\"");
         a["volume"] = lots;
-        a["symbol"] = await Symbol(symbol, ct);
+        a["symbol"] = await Symbol(symbol, ct).ConfigureAwait(false);
         a["sl"] = sl;
         a["tp"] = tp;
         a["tag"] = tag;
         a["group"] = group;
-        return Answered(await _c.Call("order_market", a, ct));
+        return Answered(await _c.CallAsync("order_market", a, ct).ConfigureAwait(false));
     }
 
+    [Obsolete("Use BuyAsync.")]
+    public Task<Answer> Buy(double lots, string? symbol = null, double? sl = null, double? tp = null, string? tag = null, long? group = null, CancellationToken ct = default) =>
+        BuyAsync(lots, symbol, sl, tp, tag, group, ct);
+
     /// <summary>A market sell of lots; sl and tp as prices.</summary>
-    public async Task<Answer> Sell(double lots, string? symbol = null, double? sl = null, double? tp = null, string? tag = null, long? group = null, CancellationToken ct = default)
+    public async Task<Answer> SellAsync(double lots, string? symbol = null, double? sl = null, double? tp = null, string? tag = null, long? group = null, CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
         a["side"] = JsonNode.Parse("\"sell\"");
         a["volume"] = lots;
-        a["symbol"] = await Symbol(symbol, ct);
+        a["symbol"] = await Symbol(symbol, ct).ConfigureAwait(false);
         a["sl"] = sl;
         a["tp"] = tp;
         a["tag"] = tag;
         a["group"] = group;
-        return Answered(await _c.Call("order_market", a, ct));
+        return Answered(await _c.CallAsync("order_market", a, ct).ConfigureAwait(false));
     }
 
-    /// <summary>A pending order: kind buy_limit, sell_limit, buy_stop, sell_stop, buy_stop_limit or sell_stop_limit.</summary>
-    public async Task<Answer> Pending(string kind, double price, double lots, string? symbol = null, double? sl = null, double? tp = null, double? stopLimit = null, object? expires = null, string? tag = null, long? group = null, CancellationToken ct = default)
+    [Obsolete("Use SellAsync.")]
+    public Task<Answer> Sell(double lots, string? symbol = null, double? sl = null, double? tp = null, string? tag = null, long? group = null, CancellationToken ct = default) =>
+        SellAsync(lots, symbol, sl, tp, tag, group, ct);
+
+    private async Task<Answer> PendingCore(string kind, double price, double lots, string? symbol = null, double? sl = null, double? tp = null, double? stopLimit = null, DateTimeOffset? expires = null, string? tag = null, long? group = null, CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
         a["kind"] = kind;
         a["price"] = price;
         a["volume"] = lots;
-        a["symbol"] = await Symbol(symbol, ct);
+        a["symbol"] = await Symbol(symbol, ct).ConfigureAwait(false);
         a["sl"] = sl;
         a["tp"] = tp;
         a["stop_limit"] = stopLimit;
         a["expires_ms"] = MomentOf(expires);
         a["tag"] = tag;
         a["group"] = group;
-        return Answered(await _c.Call("order_pending", a, ct));
+        return Answered(await _c.CallAsync("order_pending", a, ct).ConfigureAwait(false));
     }
 
-    /// <summary>Only what is named changes: a position's or an order's stop, target, or a pending order's price; 0 removes a level.</summary>
-    public async Task<Answer> Modify(object ticket, double? sl = null, double? tp = null, double? price = null, CancellationToken ct = default)
+    /// <summary>A pending order: kind buy_limit, sell_limit, buy_stop, sell_stop, buy_stop_limit or sell_stop_limit.</summary>
+    public Task<Answer> PendingAsync(global::Bentrix.Mcp.OrderKind kind, double price, double lots, string? symbol = null, double? sl = null, double? tp = null, double? stopLimit = null, DateTimeOffset? expires = null, string? tag = null, long? group = null, CancellationToken ct = default) =>
+        PendingCore(kind.ToWire(), price, lots, symbol, sl, tp, stopLimit, expires, tag, group, ct);
+
+    [Obsolete("Use PendingAsync.")]
+    public Task<Answer> Pending(string kind, double price, double lots, string? symbol = null, double? sl = null, double? tp = null, double? stopLimit = null, object? expires = null, string? tag = null, long? group = null, CancellationToken ct = default) =>
+        PendingCore(kind, price, lots, symbol, sl, tp, stopLimit, MomentOrNone(expires), tag, group, ct);
+
+    private async Task<Answer> ModifyCore(long ticket, double? sl = null, double? tp = null, double? price = null, CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
         a["ticket"] = TicketOf(ticket);
         a["sl"] = sl;
         a["tp"] = tp;
         a["price"] = price;
-        return Answered(await _c.Call("order_modify", a, ct));
+        return Answered(await _c.CallAsync("order_modify", a, ct).ConfigureAwait(false));
+    }
+
+    /// <summary>Only what is named changes: a position's or an order's stop, target, or a pending order's price; 0 removes a level.</summary>
+    public Task<Answer> ModifyAsync(long ticket, double? sl = null, double? tp = null, double? price = null, CancellationToken ct = default) =>
+        ModifyCore(ticket, sl, tp, price, ct);
+
+    /// <summary>Only what is named changes: a position's or an order's stop, target, or a pending order's price; 0 removes a level.</summary>
+    public Task<Answer> ModifyAsync(global::Bentrix.Mcp.Position ticket, double? sl = null, double? tp = null, double? price = null, CancellationToken ct = default) =>
+        ModifyCore(ticket.Ticket, sl, tp, price, ct);
+
+    /// <summary>Only what is named changes: a position's or an order's stop, target, or a pending order's price; 0 removes a level.</summary>
+    public Task<Answer> ModifyAsync(global::Bentrix.Mcp.Order ticket, double? sl = null, double? tp = null, double? price = null, CancellationToken ct = default) =>
+        ModifyCore(ticket.Ticket, sl, tp, price, ct);
+
+    [Obsolete("Use ModifyAsync.")]
+    public Task<Answer> Modify(object ticket, double? sl = null, double? tp = null, double? price = null, CancellationToken ct = default) =>
+        ModifyCore(TicketNumber(ticket), sl, tp, price, ct);
+
+    private async Task<Answer> CloseCore(long ticket, double? lots = null, CancellationToken ct = default)
+    {
+        await Mount(ct).ConfigureAwait(false);
+        var a = new Dictionary<string, object?> { ["bench"] = Uri };
+        a["ticket"] = TicketOf(ticket);
+        a["volume"] = lots;
+        return Answered(await _c.CallAsync("order_close", a, ct).ConfigureAwait(false));
     }
 
     /// <summary>Close a position, all of it or lots of it, or cancel a pending order.</summary>
-    public async Task<Answer> Close(object ticket, double? lots = null, CancellationToken ct = default)
-    {
-        await Mount(ct);
-        var a = new Dictionary<string, object?> { ["bench"] = Uri };
-        a["ticket"] = TicketOf(ticket);
-        a["volume"] = lots;
-        return Answered(await _c.Call("order_close", a, ct));
-    }
+    public Task<Answer> CloseAsync(long ticket, double? lots = null, CancellationToken ct = default) =>
+        CloseCore(ticket, lots, ct);
+
+    /// <summary>Close a position, all of it or lots of it, or cancel a pending order.</summary>
+    public Task<Answer> CloseAsync(global::Bentrix.Mcp.Position ticket, double? lots = null, CancellationToken ct = default) =>
+        CloseCore(ticket.Ticket, lots, ct);
+
+    /// <summary>Close a position, all of it or lots of it, or cancel a pending order.</summary>
+    public Task<Answer> CloseAsync(global::Bentrix.Mcp.Order ticket, double? lots = null, CancellationToken ct = default) =>
+        CloseCore(ticket.Ticket, lots, ct);
+
+    [Obsolete("Use CloseAsync.")]
+    public Task<Answer> Close(object ticket, double? lots = null, CancellationToken ct = default) =>
+        CloseCore(TicketNumber(ticket), lots, ct);
 
     /// <summary>Close every position, or one market's, or one group's; nothing open is an answer, not a refusal.</summary>
-    public async Task<Answer> CloseAll(string? symbol = null, long? group = null, CancellationToken ct = default)
+    public async Task<Answer> CloseAllAsync(string? symbol = null, long? group = null, CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
         a["symbol"] = symbol;
         a["group"] = group;
-        return Answered(await _c.Call("order_close_all", a, ct));
+        return Answered(await _c.CallAsync("order_close_all", a, ct).ConfigureAwait(false));
+    }
+
+    [Obsolete("Use CloseAllAsync.")]
+    public Task<Answer> CloseAll(string? symbol = null, long? group = null, CancellationToken ct = default) =>
+        CloseAllAsync(symbol, group, ct);
+
+    private async Task<Answer> ReverseCore(long ticket, CancellationToken ct = default)
+    {
+        await Mount(ct).ConfigureAwait(false);
+        var a = new Dictionary<string, object?> { ["bench"] = Uri };
+        a["ticket"] = TicketOf(ticket);
+        return Answered(await _c.CallAsync("order_reverse", a, ct).ConfigureAwait(false));
     }
 
     /// <summary>Close a position and open the same size the other way, as one act.</summary>
-    public async Task<Answer> Reverse(object ticket, CancellationToken ct = default)
+    public Task<Answer> ReverseAsync(long ticket, CancellationToken ct = default) =>
+        ReverseCore(ticket, ct);
+
+    /// <summary>Close a position and open the same size the other way, as one act.</summary>
+    public Task<Answer> ReverseAsync(global::Bentrix.Mcp.Position ticket, CancellationToken ct = default) =>
+        ReverseCore(ticket.Ticket, ct);
+
+    /// <summary>Close a position and open the same size the other way, as one act.</summary>
+    public Task<Answer> ReverseAsync(global::Bentrix.Mcp.Order ticket, CancellationToken ct = default) =>
+        ReverseCore(ticket.Ticket, ct);
+
+    [Obsolete("Use ReverseAsync.")]
+    public Task<Answer> Reverse(object ticket, CancellationToken ct = default) =>
+        ReverseCore(TicketNumber(ticket), ct);
+
+    private async Task<Answer> UntrailCore(long ticket, CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
         a["ticket"] = TicketOf(ticket);
-        return Answered(await _c.Call("order_reverse", a, ct));
+        return Answered(await _c.CallAsync("order_untrail", a, ct).ConfigureAwait(false));
     }
 
     /// <summary>Stop following a position's trailing stop; its stop stays where the trail left it.</summary>
-    public async Task<Answer> Untrail(object ticket, CancellationToken ct = default)
-    {
-        await Mount(ct);
-        var a = new Dictionary<string, object?> { ["bench"] = Uri };
-        a["ticket"] = TicketOf(ticket);
-        return Answered(await _c.Call("order_untrail", a, ct));
-    }
+    public Task<Answer> UntrailAsync(long ticket, CancellationToken ct = default) =>
+        UntrailCore(ticket, ct);
+
+    /// <summary>Stop following a position's trailing stop; its stop stays where the trail left it.</summary>
+    public Task<Answer> UntrailAsync(global::Bentrix.Mcp.Position ticket, CancellationToken ct = default) =>
+        UntrailCore(ticket.Ticket, ct);
+
+    /// <summary>Stop following a position's trailing stop; its stop stays where the trail left it.</summary>
+    public Task<Answer> UntrailAsync(global::Bentrix.Mcp.Order ticket, CancellationToken ct = default) =>
+        UntrailCore(ticket.Ticket, ct);
+
+    [Obsolete("Use UntrailAsync.")]
+    public Task<Answer> Untrail(object ticket, CancellationToken ct = default) =>
+        UntrailCore(TicketNumber(ticket), ct);
 
     /// <summary>A group of orders under a label: its number, for buy's and close_all's group.</summary>
-    public async Task<long?> Group(string label, CancellationToken ct = default)
+    public async Task<long?> GroupAsync(string label, CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
         a["label"] = label;
-        return (await _c.Call("group_open", a, ct))?["group"]?.GetValue<long>();
+        return (await _c.CallAsync("group_open", a, ct).ConfigureAwait(false))?["group"]?.GetValue<long>();
     }
 
-    /// <summary>A trailing stop at points from the price, the venue's own.</summary>
-    public async Task<Answer> Trail(object ticket, double points, CancellationToken ct = default)
+    [Obsolete("Use GroupAsync.")]
+    public Task<long?> Group(string label, CancellationToken ct = default) =>
+        GroupAsync(label, ct);
+
+    private async Task<Answer> TrailCore(long ticket, double points, CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
         a["ticket"] = TicketOf(ticket);
         a["points"] = points;
-        return Answered(await _c.Call("order_trail", a, ct));
+        return Answered(await _c.CallAsync("order_trail", a, ct).ConfigureAwait(false));
+    }
+
+    /// <summary>A trailing stop at points from the price, the venue's own.</summary>
+    public Task<Answer> TrailAsync(long ticket, double points, CancellationToken ct = default) =>
+        TrailCore(ticket, points, ct);
+
+    /// <summary>A trailing stop at points from the price, the venue's own.</summary>
+    public Task<Answer> TrailAsync(global::Bentrix.Mcp.Position ticket, double points, CancellationToken ct = default) =>
+        TrailCore(ticket.Ticket, points, ct);
+
+    /// <summary>A trailing stop at points from the price, the venue's own.</summary>
+    public Task<Answer> TrailAsync(global::Bentrix.Mcp.Order ticket, double points, CancellationToken ct = default) =>
+        TrailCore(ticket.Ticket, points, ct);
+
+    [Obsolete("Use TrailAsync.")]
+    public Task<Answer> Trail(object ticket, double points, CancellationToken ct = default) =>
+        TrailCore(TicketNumber(ticket), points, ct);
+
+    private async Task<Answer> CancelCore(long ticket, CancellationToken ct = default)
+    {
+        await Mount(ct).ConfigureAwait(false);
+        var a = new Dictionary<string, object?> { ["bench"] = Uri };
+        a["ticket"] = TicketOf(ticket);
+        return Answered(await _c.CallAsync("order_close", a, ct).ConfigureAwait(false));
     }
 
     /// <summary>Cancel a pending order; the same act as close on an order's ticket.</summary>
-    public async Task<Answer> Cancel(object ticket, CancellationToken ct = default)
-    {
-        await Mount(ct);
-        var a = new Dictionary<string, object?> { ["bench"] = Uri };
-        a["ticket"] = TicketOf(ticket);
-        return Answered(await _c.Call("order_close", a, ct));
-    }
+    public Task<Answer> CancelAsync(long ticket, CancellationToken ct = default) =>
+        CancelCore(ticket, ct);
 
-    /// <summary>What an order would cost and hold - its margin, its money a point, its price - sending nothing.</summary>
-    public async Task<JsonNode?> Preview(string side, double lots, string? symbol = null, CancellationToken ct = default)
+    /// <summary>Cancel a pending order; the same act as close on an order's ticket.</summary>
+    public Task<Answer> CancelAsync(global::Bentrix.Mcp.Position ticket, CancellationToken ct = default) =>
+        CancelCore(ticket.Ticket, ct);
+
+    /// <summary>Cancel a pending order; the same act as close on an order's ticket.</summary>
+    public Task<Answer> CancelAsync(global::Bentrix.Mcp.Order ticket, CancellationToken ct = default) =>
+        CancelCore(ticket.Ticket, ct);
+
+    [Obsolete("Use CancelAsync.")]
+    public Task<Answer> Cancel(object ticket, CancellationToken ct = default) =>
+        CancelCore(TicketNumber(ticket), ct);
+
+    private async Task<JsonNode?> PreviewCore(string side, double lots, string? symbol = null, CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
         a["side"] = side;
         a["volume"] = lots;
-        a["symbol"] = await Symbol(symbol, ct);
-        return await _c.Call("order_preview", a, ct);
+        a["symbol"] = await Symbol(symbol, ct).ConfigureAwait(false);
+        return await _c.CallAsync("order_preview", a, ct).ConfigureAwait(false);
     }
+
+    /// <summary>What an order would cost and hold - its margin, its money a point, its price - sending nothing.</summary>
+    public Task<JsonNode?> PreviewAsync(global::Bentrix.Mcp.Side side, double lots, string? symbol = null, CancellationToken ct = default) =>
+        PreviewCore(side.ToWire(), lots, symbol, ct);
+
+    [Obsolete("Use PreviewAsync.")]
+    public Task<JsonNode?> Preview(string side, double lots, string? symbol = null, CancellationToken ct = default) =>
+        PreviewCore(side, lots, symbol, ct);
 
     /// <summary>What the book holds by market: lots net and gross, each market's notional, the account's ratios.</summary>
-    public async Task<JsonNode?> Exposure(CancellationToken ct = default)
+    public async Task<JsonNode?> GetExposureAsync(CancellationToken ct = default)
     {
-        await Mount(ct);
-        return await Read("exposure", null, ct);
+        await Mount(ct).ConfigureAwait(false);
+        return await Read("exposure", null, ct).ConfigureAwait(false);
     }
 
+    [Obsolete("Use GetExposureAsync.")]
+    public Task<JsonNode?> Exposure(CancellationToken ct = default) =>
+        GetExposureAsync(ct);
+
     /// <summary>The last closed candles of interval, oldest first.</summary>
-    public async Task<JsonArray> Bars(string interval = "M1", long limit = 100, string? symbol = null, CancellationToken ct = default)
+    public async Task<IReadOnlyList<Candle>> GetBarsAsync(string interval = "M1", long limit = 100, string? symbol = null, CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
         a["timeframe"] = interval;
         a["limit"] = limit;
-        a["symbol"] = await Symbol(symbol, ct);
-        var page = await _c.Call("bars_get", a, ct);
+        a["symbol"] = await Symbol(symbol, ct).ConfigureAwait(false);
+        var page = await _c.CallAsync("bars_get", a, ct).ConfigureAwait(false);
         var rows = page?["bars"]?.AsArray() ?? new JsonArray();
         if (page?["last_forming"]?.GetValue<bool>() == true && rows.Count > 0) rows.RemoveAt(rows.Count - 1);
-        return rows;
+        return Wire.Many(rows, global::Bentrix.Mcp.Candle.FromRow);
     }
+
+    [Obsolete("Use GetBarsAsync.")]
+    public Task<IReadOnlyList<Candle>> Bars(string interval = "M1", long limit = 100, string? symbol = null, CancellationToken ct = default) =>
+        GetBarsAsync(interval, limit, symbol, ct);
 
     /// <summary>The book: positions, orders and the account.</summary>
-    public async Task<JsonNode?> Book(CancellationToken ct = default)
+    public async Task<JsonNode?> GetBookAsync(CancellationToken ct = default)
     {
-        await Mount(ct);
-        return await Read("book", null, ct);
+        await Mount(ct).ConfigureAwait(false);
+        return await Read("book", null, ct).ConfigureAwait(false);
     }
+
+    [Obsolete("Use GetBookAsync.")]
+    public Task<JsonNode?> Book(CancellationToken ct = default) =>
+        GetBookAsync(ct);
 
     /// <summary>The open positions.</summary>
-    public async Task<JsonArray> Positions(CancellationToken ct = default)
+    public async Task<IReadOnlyList<Position>> GetPositionsAsync(CancellationToken ct = default)
     {
-        await Mount(ct);
-        return (await Read("book", null, ct))?["positions"]?.AsArray() ?? new JsonArray();
+        await Mount(ct).ConfigureAwait(false);
+        return Wire.Many((await Read("book", null, ct).ConfigureAwait(false))?["positions"], global::Bentrix.Mcp.Position.From);
     }
+
+    [Obsolete("Use GetPositionsAsync.")]
+    public Task<IReadOnlyList<Position>> Positions(CancellationToken ct = default) =>
+        GetPositionsAsync(ct);
 
     /// <summary>The resting orders.</summary>
-    public async Task<JsonArray> Orders(CancellationToken ct = default)
+    public async Task<IReadOnlyList<Order>> GetOrdersAsync(CancellationToken ct = default)
     {
-        await Mount(ct);
-        return (await Read("book", null, ct))?["orders"]?.AsArray() ?? new JsonArray();
+        await Mount(ct).ConfigureAwait(false);
+        return Wire.Many((await Read("book", null, ct).ConfigureAwait(false))?["orders"], global::Bentrix.Mcp.Order.From);
     }
+
+    [Obsolete("Use GetOrdersAsync.")]
+    public Task<IReadOnlyList<Order>> Orders(CancellationToken ct = default) =>
+        GetOrdersAsync(ct);
 
     /// <summary>The account: balance, equity, margin, free margin, currency.</summary>
-    public async Task<JsonNode?> Account(CancellationToken ct = default)
+    public async Task<Account> GetAccountAsync(CancellationToken ct = default)
     {
-        await Mount(ct);
-        return await Read("account", null, ct);
+        await Mount(ct).ConfigureAwait(false);
+        return global::Bentrix.Mcp.Account.From(await Read("account", null, ct).ConfigureAwait(false));
     }
+
+    [Obsolete("Use GetAccountAsync.")]
+    public Task<Account> Account(CancellationToken ct = default) =>
+        GetAccountAsync(ct);
 
     /// <summary>Every deal, oldest first.</summary>
-    public async Task<JsonArray> Deals(CancellationToken ct = default)
+    public async Task<IReadOnlyList<Deal>> GetDealsAsync(CancellationToken ct = default)
     {
-        await Mount(ct);
-        return await Stream("deals", ct);
+        await Mount(ct).ConfigureAwait(false);
+        return Wire.Many(await Stream("deals", ct).ConfigureAwait(false), global::Bentrix.Mcp.Deal.From);
     }
+
+    [Obsolete("Use GetDealsAsync.")]
+    public Task<IReadOnlyList<Deal>> Deals(CancellationToken ct = default) =>
+        GetDealsAsync(ct);
 
     /// <summary>The venue's event log, oldest first.</summary>
-    public async Task<JsonArray> Events(CancellationToken ct = default)
+    public async Task<IReadOnlyList<Event>> GetEventsAsync(CancellationToken ct = default)
     {
-        await Mount(ct);
-        return await Stream("events", ct);
+        await Mount(ct).ConfigureAwait(false);
+        return Wire.Many(await Stream("events", ct).ConfigureAwait(false), global::Bentrix.Mcp.Event.From);
     }
+
+    [Obsolete("Use GetEventsAsync.")]
+    public Task<IReadOnlyList<Event>> Events(CancellationToken ct = default) =>
+        GetEventsAsync(ct);
 
     /// <summary>Every order the workbench was sent, oldest first: what it became and when.</summary>
-    public async Task<JsonArray> OrderHistory(CancellationToken ct = default)
+    public async Task<JsonArray> GetOrderHistoryAsync(CancellationToken ct = default)
     {
-        await Mount(ct);
-        return await Stream("orders", ct);
+        await Mount(ct).ConfigureAwait(false);
+        return await Stream("orders", ct).ConfigureAwait(false);
     }
+
+    [Obsolete("Use GetOrderHistoryAsync.")]
+    public Task<JsonArray> OrderHistory(CancellationToken ct = default) =>
+        GetOrderHistoryAsync(ct);
 
     /// <summary>The market's bid and ask at the clock, or none.</summary>
-    public async Task<JsonNode?> Quote(string? symbol = null, CancellationToken ct = default)
+    public async Task<Quote?> GetQuoteAsync(string? symbol = null, CancellationToken ct = default)
     {
-        await Mount(ct);
-        var sym = await Symbol(symbol, ct);
-        return QuoteOf(await Read("quotes", null, ct), sym);
+        await Mount(ct).ConfigureAwait(false);
+        var sym = await Symbol(symbol, ct).ConfigureAwait(false);
+        return global::Bentrix.Mcp.Quote.FromOrNone(QuoteOf(await Read("quotes", null, ct).ConfigureAwait(false), sym));
     }
+
+    [Obsolete("Use GetQuoteAsync.")]
+    public Task<Quote?> Quote(string? symbol = null, CancellationToken ct = default) =>
+        GetQuoteAsync(symbol, ct);
 
     /// <summary>A market's facts as numbers: digits, point, contract, volumes, stops level, swaps, sessions.</summary>
-    public async Task<JsonNode?> Spec(string? symbol = null, CancellationToken ct = default)
+    public async Task<JsonNode?> GetSpecAsync(string? symbol = null, CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
-        a["symbol"] = await Symbol(symbol, ct);
-        return await _c.Call("symbol_info", a, ct);
+        a["symbol"] = await Symbol(symbol, ct).ConfigureAwait(false);
+        return await _c.CallAsync("symbol_info", a, ct).ConfigureAwait(false);
     }
 
+    [Obsolete("Use GetSpecAsync.")]
+    public Task<JsonNode?> Spec(string? symbol = null, CancellationToken ct = default) =>
+        GetSpecAsync(symbol, ct);
+
     /// <summary>Several timeframes at once, closed candles only, each with its forming candle.</summary>
-    public async Task<JsonNode?> Window(IEnumerable<string> frames, long limit = 100, string? symbol = null, CancellationToken ct = default)
+    public async Task<JsonNode?> GetWindowAsync(IEnumerable<string> frames, long limit = 100, string? symbol = null, CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
         a["include_forming"] = JsonNode.Parse("true");
         a["frames"] = frames is null ? null : new JsonArray(frames.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray());
         a["limit"] = limit;
-        a["symbol"] = await Symbol(symbol, ct);
-        return await _c.Call("bars_window", a, ct);
+        a["symbol"] = await Symbol(symbol, ct).ConfigureAwait(false);
+        return await _c.CallAsync("bars_window", a, ct).ConfigureAwait(false);
     }
+
+    [Obsolete("Use GetWindowAsync.")]
+    public Task<JsonNode?> Window(IEnumerable<string> frames, long limit = 100, string? symbol = null, CancellationToken ct = default) =>
+        GetWindowAsync(frames, limit, symbol, ct);
 
     /// <summary>Its conditions and their digest.</summary>
-    public async Task<JsonNode?> Manifest(CancellationToken ct = default)
+    public async Task<JsonNode?> GetManifestAsync(CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
-        return await _c.Call("bench_manifest", a, ct);
+        return await _c.CallAsync("bench_manifest", a, ct).ConfigureAwait(false);
     }
+
+    [Obsolete("Use GetManifestAsync.")]
+    public Task<JsonNode?> Manifest(CancellationToken ct = default) =>
+        GetManifestAsync(ct);
 
     /// <summary>To the next close of interval: the closed candle and where the clock stands, or none where it moves no further.</summary>
-    public async Task<JsonObject?> Step(string interval = "M1", string? symbol = null, CancellationToken ct = default)
+    public async Task<Candle?> StepAsync(string interval = "M1", string? symbol = null, CancellationToken ct = default)
     {
-        await Mount(ct);
-        return await StepTo(interval, await Symbol(symbol, ct), ct);
+        await Mount(ct).ConfigureAwait(false);
+        return global::Bentrix.Mcp.Candle.FromOrNone(await StepTo(interval, await Symbol(symbol, ct).ConfigureAwait(false), ct).ConfigureAwait(false));
     }
 
-    /// <summary>Forward to a moment, at most the days' last; where the clock stands.</summary>
-    public async Task<long?> Advance(object to, CancellationToken ct = default)
+    [Obsolete("Use StepAsync.")]
+    public Task<Candle?> Step(string interval = "M1", string? symbol = null, CancellationToken ct = default) =>
+        StepAsync(interval, symbol, ct);
+
+    private async Task<long?> AdvanceCore(long to, CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
         a["stop_at_end"] = JsonNode.Parse("true");
         a["to_ms"] = MomentOf(to);
-        return (await _c.Call("replay_seek", a, ct))?["cursor_ms"]?.GetValue<long>();
+        return (await _c.CallAsync("replay_seek", a, ct).ConfigureAwait(false))?["cursor_ms"]?.GetValue<long>();
     }
 
-    /// <summary>Back to a moment; refused with its door when that would undo a deal, unless undo_deals.</summary>
-    public async Task<JsonNode?> Rewind(object to, bool undoDeals = false, CancellationToken ct = default)
+    /// <summary>Forward to a moment, at most the days' last; where the clock stands.</summary>
+    public Task<long?> AdvanceAsync(long to, CancellationToken ct = default) =>
+        AdvanceCore(to, ct);
+
+    /// <summary>Forward to a moment, at most the days' last; where the clock stands.</summary>
+    public Task<long?> AdvanceAsync(DateTimeOffset to, CancellationToken ct = default) =>
+        AdvanceCore(to.ToUnixTimeMilliseconds(), ct);
+
+    [Obsolete("Use AdvanceAsync.")]
+    public Task<long?> Advance(object to, CancellationToken ct = default) =>
+        AdvanceCore(MomentNumber(to), ct);
+
+    private async Task<JsonNode?> RewindCore(long to, bool undoDeals = false, CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
         a["to_ms"] = MomentOf(to);
         a["undo_deals"] = undoDeals;
-        return await _c.Call("replay_seek", a, ct);
+        return await _c.CallAsync("replay_seek", a, ct).ConfigureAwait(false);
     }
+
+    /// <summary>Back to a moment; refused with its door when that would undo a deal, unless undo_deals.</summary>
+    public Task<JsonNode?> RewindAsync(long to, bool undoDeals = false, CancellationToken ct = default) =>
+        RewindCore(to, undoDeals, ct);
+
+    /// <summary>Back to a moment; refused with its door when that would undo a deal, unless undo_deals.</summary>
+    public Task<JsonNode?> RewindAsync(DateTimeOffset to, bool undoDeals = false, CancellationToken ct = default) =>
+        RewindCore(to.ToUnixTimeMilliseconds(), undoDeals, ct);
+
+    [Obsolete("Use RewindAsync.")]
+    public Task<JsonNode?> Rewind(object to, bool undoDeals = false, CancellationToken ct = default) =>
+        RewindCore(MomentNumber(to), undoDeals, ct);
 
     /// <summary>A checkpoint to a file.</summary>
-    public async Task<JsonNode?> Save(string name, CancellationToken ct = default)
+    public async Task<JsonNode?> SaveAsync(string name, CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
         a["path"] = name;
-        return await _c.Call("checkpoint_save", a, ct);
+        return await _c.CallAsync("checkpoint_save", a, ct).ConfigureAwait(false);
     }
+
+    [Obsolete("Use SaveAsync.")]
+    public Task<JsonNode?> Save(string name, CancellationToken ct = default) =>
+        SaveAsync(name, ct);
 
     /// <summary>A checkpoint back, refused under other conditions.</summary>
-    public async Task<JsonNode?> Load(string name, CancellationToken ct = default)
+    public async Task<JsonNode?> LoadAsync(string name, CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
         a["path"] = name;
-        return await _c.Call("checkpoint_load", a, ct);
+        return await _c.CallAsync("checkpoint_load", a, ct).ConfigureAwait(false);
     }
 
+    [Obsolete("Use LoadAsync.")]
+    public Task<JsonNode?> Load(string name, CancellationToken ct = default) =>
+        LoadAsync(name, ct);
+
     /// <summary>A workbench alike, in this one's state by default.</summary>
-    public async Task<Bench> Clone(bool state = true, string? name = null, CancellationToken ct = default)
+    public async Task<Bench> CloneAsync(bool state = true, string? name = null, CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
         a["state"] = state;
         a["name"] = name;
-        var made = await _c.Call("bench_clone", a, ct);
+        var made = await _c.CallAsync("bench_clone", a, ct).ConfigureAwait(false);
         return new Bench(_c, made!["uri"]!.GetValue<string>(), made["name"]?.GetValue<string>(), _raise);
     }
 
+    [Obsolete("Use CloneAsync.")]
+    public Task<Bench> Clone(bool state = true, string? name = null, CancellationToken ct = default) =>
+        CloneAsync(state, name, ct);
+
     /// <summary>Keep where it stands, to watch on the chart: a clone in its state, under a name.</summary>
-    public async Task<Bench> Keep(string name, CancellationToken ct = default)
+    public async Task<Bench> KeepAsync(string name, CancellationToken ct = default)
     {
-        await Mount(ct);
+        await Mount(ct).ConfigureAwait(false);
         var a = new Dictionary<string, object?> { ["bench"] = Uri };
         a["state"] = JsonNode.Parse("true");
         a["name"] = name;
-        var made = await _c.Call("bench_clone", a, ct);
+        var made = await _c.CallAsync("bench_clone", a, ct).ConfigureAwait(false);
         return new Bench(_c, made!["uri"]!.GetValue<string>(), made["name"]?.GetValue<string>(), _raise);
     }
+
+    [Obsolete("Use KeepAsync.")]
+    public Task<Bench> Keep(string name, CancellationToken ct = default) =>
+        KeepAsync(name, ct);
 
 }

@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The pointer a signed-in Bentrix leaves at the well-known folder: `dotnet run` in this folder. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../src/Bentrix/Bentrix.csproj" />
+  </ItemGroup>
+  <!-- The stand-in for the engine library's two link doors (sdk/c/linkstub.c), built by this project's own build and never taken from the machine: Program.cs names it, and where it cannot
+       be built (Windows, no C compiler) the checks of a key for another computer say they were not run. -->
+  <Target Name="BuildLinkStub" AfterTargets="Build" Condition="!$([MSBuild]::IsOSPlatform('Windows'))">
+    <PropertyGroup>
+      <StubFile Condition="$([MSBuild]::IsOSPlatform('OSX'))">libbentrix.dylib</StubFile>
+      <StubFile Condition="'$(StubFile)' == ''">libbentrix.so</StubFile>
+      <StubFlag Condition="$([MSBuild]::IsOSPlatform('OSX'))">-dynamiclib</StubFlag>
+      <StubFlag Condition="'$(StubFlag)' == ''">-shared</StubFlag>
+    </PropertyGroup>
+    <MakeDir Directories="$(OutDir)linkstub" />
+    <Delete Files="$(OutDir)linkstub/$(StubFile)" />
+    <Exec Command="cc -std=c11 -fPIC $(StubFlag) &quot;$(MSBuildProjectDirectory)/../../c/linkstub.c&quot; -o &quot;$(OutDir)linkstub/$(StubFile)&quot;" IgnoreExitCode="true" StandardOutputImportance="low" StandardErrorImportance="low" />
+  </Target>
+</Project>

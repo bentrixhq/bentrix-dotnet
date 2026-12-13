@@ -54,20 +54,20 @@ foreach (var o in built)
 Check(Output.Kinds.Length == 12 && kinds.Count == 12, $"the builders cover {kinds.Count} of {Output.Kinds.Length} kinds");
 
 var (r, rc) = Rec();
-Check(Refused(() => Output.Scalar("m1", "o1", "EURUSD", 1, unit, 1.3).Put(r, "bench"), "0 to 1; 1.3 is outside it"), "a 1.3 for a 0..1 output was sent");
+Check(Refused(() => Output.Scalar("m1", "o1", "EURUSD", 1, unit, 1.3).PutAsync(r, "bench"), "0 to 1; 1.3 is outside it"), "a 1.3 for a 0..1 output was sent");
 Check(rc.Count == 0, "something was sent");
 Check(Refused(() => Output.Rank("m1", "o1", "AAPL", 1, 10, 1.5).Check()), "a rank of 1.5 was taken");
 
 var (m, mc) = Rec();
 foreach (var mm in new[] { OutputMeaning.Of("buy", "sell", 0.6, 0.4), OutputMeaning.Of("buy", "nothing", 0.6), OutputMeaning.Of("sell", "nothing", 0.6) })
-    await Output.SetMeaning(m, "bench", "m1", "o1", mm, unit);
+    await Output.SetMeaningAsync(m, "bench", "m1", "o1", mm, unit);
 Check(mc[2].Name == "output_meaning_set" && ((JsonObject)mc[2].Args["meaning"]!)["high_means"]!.GetValue<string>() == "sell", "the meaning was not sent as set");
-Check(Refused(() => Output.SetMeaning(m, "bench", "m1", "o1", OutputMeaning.Of("profit"), unit)), "profit was taken as a meaning's word");
-Check(Refused(() => Output.SetMeaning(m, "bench", "m1", "o1", OutputMeaning.Of("buy", null, 1.5), unit)), "a threshold outside the range was taken");
+Check(Refused(() => Output.SetMeaningAsync(m, "bench", "m1", "o1", OutputMeaning.Of("profit"), unit)), "profit was taken as a meaning's word");
+Check(Refused(() => Output.SetMeaningAsync(m, "bench", "m1", "o1", OutputMeaning.Of("buy", null, 1.5), unit)), "a threshold outside the range was taken");
 
 var (p, pc) = Rec();
-await Output.Scalar("m1", "dir", "EURUSD", 1, unit, 0.7).Steps(4).Put(p, "bench");
-await Output.PutOutputs(p, "bench", new[] { Output.Event("m1", "e", "EURUSD", 1, 0.9) }, true);
+await Output.Scalar("m1", "dir", "EURUSD", 1, unit, 0.7).Steps(4).PutAsync(p, "bench");
+await Output.PutOutputsAsync(p, "bench", new[] { Output.Event("m1", "e", "EURUSD", 1, 0.9) }, true);
 var spec = (JsonObject)pc[0].Args["output"]!;
 Check(pc[0].Name == "output_put" && spec["horizon"]!["steps"]!.GetValue<int>() == 4, "output_put sent the wrong horizon");
 Check(!spec.ContainsKey("put_ms"), "an arrival was sent");

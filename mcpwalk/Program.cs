@@ -19,15 +19,15 @@ static void Check(bool held, string what)
 try
 {
     using var b = await BentrixClient.ConnectAsync("dotnet-walk");
-    var state = await b.Workspace.GetState();
+    var state = await b.Workspace.GetStateAsync();
     var bench = state!["laboratories"]![0]!["benches"]![0]!["uri"]!.GetValue<string>();
     var p = bench.Replace("bentrix://", "").Split('/');
-    var book = await b.Trade.Book(p[0], p[1], p[3]);
+    var book = await b.Trade.BookAsync(p[0], p[1], p[3]);
     Check(book?["positions"] is JsonArray, $"the book did not read: {book}");
     var said = "";
     try
     {
-        await b.Call("no_such_tool");
+        await b.CallAsync("no_such_tool");
     }
     catch (BentrixException e)
     {
@@ -35,15 +35,15 @@ try
     }
     Check(said.Contains("no_such_tool"), $"a refusal did not say its tool: {said}");
 
-    var made = await b.Strategy.EnvMake(bench, interval: "H1", window: 8, episode: "window", episodeBars: 12);
+    var made = await b.Strategy.EnvMakeAsync(bench, interval: "H1", window: 8, episode: "window", episodeBars: 12);
     var env = made!["env"]!.GetValue<string>();
-    var start = await b.Strategy.EnvReset(env, seed: 5);
+    var start = await b.Strategy.EnvResetAsync(env, seed: 5);
     Check(start!["obs"]!["market"]!.AsArray().Count == 8, "the observation is not shaped as declared");
     var rewards = new List<double>();
     var hashes = new List<string> { start["info"]!["ledger_hash"]!.GetValue<string>() };
     foreach (var a in new[] { 1, 1, 2, 0, 2, 2, 1, 0, 1, 2, 0, 1 })
     {
-        var s = await b.Strategy.EnvStep(env, a);
+        var s = await b.Strategy.EnvStepAsync(env, a);
         rewards.Add(s!["reward"]!.GetValue<double>());
         hashes.Add(s["info"]!["ledger_hash"]!.GetValue<string>());
         if (s["terminated"]!.GetValue<bool>() || s["truncated"]!.GetValue<bool>())
@@ -51,12 +51,12 @@ try
             break;
         }
     }
-    await b.Strategy.EnvClose(env);
+    await b.Strategy.EnvCloseAsync(env);
     // A tool's own refusal (isError), not a request the wire refused.
     Exception? refusal = null;
     try
     {
-        await b.Strategy.EnvStep(env, 0);
+        await b.Strategy.EnvStepAsync(env, 0);
     }
     catch (Exception e)
     {

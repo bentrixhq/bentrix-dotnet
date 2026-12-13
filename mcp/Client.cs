@@ -12,6 +12,7 @@
 using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -80,13 +81,13 @@ public sealed class Job
     }
 
     public Task<JsonNode?> StatusAsync(CancellationToken ct = default) =>
-        Handle is null ? Task.FromResult<JsonNode?>(new JsonObject { ["status"] = "completed" }) : _c.Call("job_get", new Dictionary<string, object?> { ["job"] = Handle }, ct);
+        Handle is null ? Task.FromResult<JsonNode?>(new JsonObject { ["status"] = "completed" }) : _c.CallAsync("job_get", new Dictionary<string, object?> { ["job"] = Handle }, ct);
 
     public async Task CancelAsync(CancellationToken ct = default)
     {
         if (Handle is not null)
         {
-            await _c.Call("job_cancel", new Dictionary<string, object?> { ["job"] = Handle }, ct);
+            await _c.CallAsync("job_cancel", new Dictionary<string, object?> { ["job"] = Handle }, ct).ConfigureAwait(false);
         }
     }
 
@@ -99,7 +100,7 @@ public sealed class Job
         var deadline = timeout is null ? (DateTime?)null : DateTime.UtcNow + timeout.Value;
         for (;;)
         {
-            var st = await StatusAsync(ct);
+            var st = await StatusAsync(ct).ConfigureAwait(false);
             var status = st?["status"]?.GetValue<string>();
             if (status == "completed")
             {
@@ -113,13 +114,13 @@ public sealed class Job
             {
                 throw new BentrixException($"job {Handle} is still {status}");
             }
-            await Task.Delay(poll ?? TimeSpan.FromMilliseconds(500), ct);
+            await Task.Delay(poll ?? TimeSpan.FromMilliseconds(500), ct).ConfigureAwait(false);
         }
     }
 }
 
 /// <summary>One Bentrix endpoint. Subclassed by the generated BentrixClient.</summary>
-public class Client : IDisposable, IDoor
+public class Client : IDisposable, IAsyncDisposable, IDoor
 {
     public const string ProtocolVersion = "2026-07-28";
     public const string ClientName = "bentrix-dotnet-sdk";
@@ -235,11 +236,11 @@ public class Client : IDisposable, IDoor
             try
             {
                 // A node has one parent: each attempt sends its own copy of the parameters.
-                return await RpcOnce(method, parameters.DeepClone().AsObject(), name, ct, timeout);
+                return await RpcOnce(method, parameters.DeepClone().AsObject(), name, ct, timeout).ConfigureAwait(false);
             }
             catch (RpcException e) when (e.Code == Busy && attempt < BusyRetries)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(e.RetryAfterMs > 0 ? e.RetryAfterMs : 1000, BusyWaitMaxMs)), ct);
+                await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(e.RetryAfterMs > 0 ? e.RetryAfterMs : 1000, BusyWaitMaxMs)), ct).ConfigureAwait(false);
             }
         }
     }
@@ -267,8 +268,8 @@ public class Client : IDisposable, IDoor
         {
             req.Headers.Add("Mcp-Name", HeaderValue(name));
         }
-        using var resp = await _http.SendAsync(req, ct);
-        var text = await resp.Content.ReadAsStringAsync(ct);
+        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         JsonNode? message;
         if (resp.Content.Headers.ContentType?.MediaType == "text/event-stream")
         {
@@ -327,11 +328,11 @@ public class Client : IDisposable, IDoor
     }
 
     /// <summary>A tool by its wire name; null arguments are left out.</summary>
-    public async Task<JsonNode?> Call(string name, IDictionary<string, object?>? args = null, CancellationToken ct = default)
+    public async Task<JsonNode?> CallAsync(string name, IDictionary<string, object?>? args = null, CancellationToken ct = default)
     {
         var plain = Plain(args);
         var wait = plain["timeout_ms"] is JsonValue w && w.TryGetValue<double>(out var ms) ? TimeSpan.FromMilliseconds(ms) + LongPollMargin : TimeSpan.Zero;
-        var res = await Rpc("tools/call", new JsonObject { ["name"] = name, ["arguments"] = plain }, name, ct, wait > _timeout ? wait : _timeout);
+        var res = await Rpc("tools/call", new JsonObject { ["name"] = name, ["arguments"] = plain }, name, ct, wait > _timeout ? wait : _timeout).ConfigureAwait(false);
         if (res?["resultType"]?.GetValue<string>() == "input_required")
         {
             throw new BentrixException($"{name} needs input this client cannot give; answer it in Bentrix's window");
@@ -356,9 +357,9 @@ public class Client : IDisposable, IDoor
     }
 
     /// <summary>A long operation: a Job whether the server answered at once or with a handle.</summary>
-    public async Task<Job> CallJob(string name, IDictionary<string, object?>? args = null, CancellationToken ct = default)
+    public async Task<Job> CallJobAsync(string name, IDictionary<string, object?>? args = null, CancellationToken ct = default)
     {
-        var raw = await Call(name, args, ct);
+        var raw = await CallAsync(name, args, ct).ConfigureAwait(false);
         if (raw is JsonObject o && o.Count == 1 && o["job"] is JsonValue v && v.TryGetValue<string>(out var handle))
         {
             return new Job(this, handle, null);
@@ -368,7 +369,7 @@ public class Client : IDisposable, IDoor
 
     private async Task<JsonNode?> ReadUri(string uri, CancellationToken ct)
     {
-        var res = await Rpc("resources/read", new JsonObject { ["uri"] = uri }, uri, ct);
+        var res = await Rpc("resources/read", new JsonObject { ["uri"] = uri }, uri, ct).ConfigureAwait(false);
         var first = res?["contents"]?.AsArray().FirstOrDefault();
         if (first?["text"] is not JsonValue t || !t.TryGetValue<string>(out var text))
         {
@@ -377,7 +378,7 @@ public class Client : IDisposable, IDoor
         return JsonNode.Parse(text);
     }
 
-    public Task<JsonNode?> ReadResource(string template, IDictionary<string, object?>? vars = null, CancellationToken ct = default) =>
+    public Task<JsonNode?> ReadResourceAsync(string template, IDictionary<string, object?>? vars = null, CancellationToken ct = default) =>
         ReadUri(ExpandTemplate(template, vars), ct);
 
     /// <summary>Every page of a cursor-paged resource: next is the URI of the following page.</summary>
@@ -386,7 +387,7 @@ public class Client : IDisposable, IDoor
         string? uri = ExpandTemplate(template, vars);
         while (!string.IsNullOrEmpty(uri))
         {
-            var page = await ReadUri(uri, ct);
+            var page = await ReadUri(uri, ct).ConfigureAwait(false);
             yield return page;
             uri = page?["next"]?.GetValue<string>();
         }
@@ -399,7 +400,7 @@ public class Client : IDisposable, IDoor
         var cursor = after;
         for (;;)
         {
-            var page = await Call("wait_for", new Dictionary<string, object?> { ["uri"] = uri, ["timeout_ms"] = timeoutMs, ["after"] = cursor }, ct);
+            var page = await CallAsync("wait_for", new Dictionary<string, object?> { ["uri"] = uri, ["timeout_ms"] = timeoutMs, ["after"] = cursor }, ct).ConfigureAwait(false);
             foreach (var item in page?["items"]?.AsArray() ?? new JsonArray())
             {
                 yield return item?.DeepClone();
@@ -412,9 +413,9 @@ public class Client : IDisposable, IDoor
     }
 
     /// <summary>Refuse a server on another major line of the catalogue.</summary>
-    public async Task<string> VerifyCatalogue(CancellationToken ct = default)
+    public async Task<string> VerifyCatalogueAsync(CancellationToken ct = default)
     {
-        var me = await Call("agent_whoami", null, ct);
+        var me = await CallAsync("agent_whoami", null, ct).ConfigureAwait(false);
         var server = me?["catalogue_version"]?.GetValue<string>() ?? "";
         if (Major(server) != Major(SdkCatalogueVersion))
         {
@@ -422,6 +423,22 @@ public class Client : IDisposable, IDoor
         }
         return server;
     }
+
+    /// <summary>The old spelling of <see cref="CallAsync"/>, one MINOR.</summary>
+    [Obsolete("Use CallAsync.")]
+    public Task<JsonNode?> Call(string name, IDictionary<string, object?>? args = null, CancellationToken ct = default) => CallAsync(name, args, ct);
+
+    /// <summary>The old spelling of <see cref="CallJobAsync"/>, one MINOR.</summary>
+    [Obsolete("Use CallJobAsync.")]
+    public Task<Job> CallJob(string name, IDictionary<string, object?>? args = null, CancellationToken ct = default) => CallJobAsync(name, args, ct);
+
+    /// <summary>The old spelling of <see cref="ReadResourceAsync"/>, one MINOR.</summary>
+    [Obsolete("Use ReadResourceAsync.")]
+    public Task<JsonNode?> ReadResource(string template, IDictionary<string, object?>? vars = null, CancellationToken ct = default) => ReadResourceAsync(template, vars, ct);
+
+    /// <summary>The old spelling of <see cref="VerifyCatalogueAsync"/>, one MINOR.</summary>
+    [Obsolete("Use VerifyCatalogueAsync.")]
+    public Task<string> VerifyCatalogue(CancellationToken ct = default) => VerifyCatalogueAsync(ct);
 
     private static int Major(string v)
     {
@@ -438,6 +455,13 @@ public class Client : IDisposable, IDoor
         _http.Dispose();
         GC.SuppressFinalize(this);
     }
+
+    /// <summary>The same as <see cref="Dispose"/>, for <c>await using</c>: the client holds nothing that waits.</summary>
+    public ValueTask DisposeAsync()
+    {
+        Dispose();
+        return ValueTask.CompletedTask;
+    }
 }
 
 /// <summary>Finding the running application and pairing with it.</summary>
@@ -445,6 +469,8 @@ public static class Discovery
 {
     public const string EndpointFile = "endpoint.json";
     public const string SecretFile = "local.secret";
+    /// <summary>Where a signed-in Bentrix says, in the well-known folder, which folder holds its endpoint and secret.</summary>
+    public const string PointerFile = "agents-folder.json";
 
     /// <summary>The folder Bentrix writes its endpoint and secret into - user_dir(Data, "agents"), as the application has it.</summary>
     public static string AgentsDir()
@@ -456,6 +482,42 @@ public static class Discovery
         }
         var home = Environment.GetEnvironmentVariable("HOME");
         return string.IsNullOrEmpty(home) ? "bentrix-agents" : Path.Combine(home, ".local", "share", "bentrix", "agents");
+    }
+
+    /// <summary>
+    /// The agents folder of the running application: the folder its pointer names, else <see cref="AgentsDir"/>. A signed-in
+    /// Bentrix keeps endpoint.json and local.secret in the account's own folder and writes agents-folder.json {folder, pid}
+    /// (no secret) at the well-known folder; the pointer is followed only while its process lives and the folder holds an
+    /// endpoint file.
+    /// </summary>
+    public static string CurrentAgentsDir() => CurrentAgentsDir(AgentsDir());
+
+    /// <summary><see cref="CurrentAgentsDir()"/> over a given well-known folder.</summary>
+    public static string CurrentAgentsDir(string wellKnown)
+    {
+        try
+        {
+            var doc = JsonNode.Parse(File.ReadAllText(Path.Combine(wellKnown, PointerFile)));
+            if (doc?["folder"] is JsonValue f && f.TryGetValue<string>(out var folder) && !string.IsNullOrEmpty(folder)
+                && doc["pid"] is JsonValue p && p.TryGetValue<long>(out var pid)
+                && File.Exists(Path.Combine(folder, EndpointFile)))
+            {
+                try
+                {
+                    using var _ = Process.GetProcessById((int)pid);
+                }
+                catch (ArgumentException)
+                {
+                    return wellKnown;
+                }
+                return folder;
+            }
+        }
+        catch (Exception)
+        {
+            // no pointer, or one that does not read: the well-known folder
+        }
+        return wellKnown;
     }
 
     public static string ReadEndpoint(string folder)
@@ -522,11 +584,11 @@ public static class Discovery
     {
         using var http = new HttpClient();
         var body = new JsonObject { ["secret"] = secret, ["client"] = new JsonObject { ["name"] = name } };
-        using var resp = await http.PostAsync(url.TrimEnd('/') + "/pair", new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"), ct);
+        using var resp = await http.PostAsync(url.TrimEnd('/') + "/pair", new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"), ct).ConfigureAwait(false);
         JsonNode? doc = null;
         try
         {
-            doc = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct));
+            doc = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
         }
         catch (JsonException)
         {
@@ -549,11 +611,107 @@ public static class Discovery
         return token;
     }
 
-    /// <summary>Find the running application and get a token: (url, token).</summary>
-    public static async Task<(string Url, string Token)> DiscoverAsync(string? agentsFolder = null, string? name = null, CancellationToken ct = default)
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate IntPtr LinkOpenFn(IntPtr key, IntPtr host);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int LinkCloseFn(ulong id);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void FreeFn(IntPtr text);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate IntPtr LastErrorFn();
+
+    private static (LinkOpenFn Open, LinkCloseFn Close, FreeFn Free, LastErrorFn LastError)? _engine;
+
+    /// <summary>True for a key for another computer ("bxr_...").</summary>
+    public static bool IsRemoteKey(string? key) => key is not null && key.TrimStart().StartsWith("bxr_", StringComparison.Ordinal);
+
+    private static (LinkOpenFn Open, LinkCloseFn Close, FreeFn Free, LastErrorFn LastError) Engine()
     {
-        var folder = agentsFolder ?? AgentsDir();
+        if (_engine is { } found)
+        {
+            return found;
+        }
+        var name = OperatingSystem.IsWindows() ? "libbentrix.dll" : OperatingSystem.IsMacOS() ? "libbentrix.dylib" : "libbentrix.so";
+        var candidates = new List<string>();
+        var file = Environment.GetEnvironmentVariable("BENTRIX_FFI");
+        var dir = Environment.GetEnvironmentVariable("BENTRIX_FFI_DIR");
+        if (!string.IsNullOrEmpty(file)) candidates.Add(file);
+        if (!string.IsNullOrEmpty(dir)) candidates.Add(Path.Combine(dir, name));
+        candidates.Add(name);
+        IntPtr h = IntPtr.Zero;
+        foreach (var c in candidates)
+        {
+            if (NativeLibrary.TryLoad(c, out h)) break;
+        }
+        if (h == IntPtr.Zero)
+        {
+            throw new NotRunningException($"Bentrix's engine library ({name}) was not found: a key for another computer is carried by it. It is installed with Bentrix; or set BENTRIX_FFI to the file, or BENTRIX_FFI_DIR to its folder");
+        }
+        if (!NativeLibrary.TryGetExport(h, "bx_link_open", out var open) || !NativeLibrary.TryGetExport(h, "bx_link_close", out var close)
+            || !NativeLibrary.TryGetExport(h, "bx_free", out var free) || !NativeLibrary.TryGetExport(h, "bx_last_error", out var lastError))
+        {
+            throw new BentrixException("Bentrix's engine library does not hold keys for another computer: update Bentrix");
+        }
+        _engine = (Marshal.GetDelegateForFunctionPointer<LinkOpenFn>(open), Marshal.GetDelegateForFunctionPointer<LinkCloseFn>(close),
+            Marshal.GetDelegateForFunctionPointer<FreeFn>(free), Marshal.GetDelegateForFunctionPointer<LastErrorFn>(lastError));
+        return _engine.Value;
+    }
+
+    /// <summary>The door of the link of a key for another computer: (url, token). The engine library opens the link and answers a door on this computer's loopback; the link stays open until the process ends.</summary>
+    public static (string Url, string Token) LinkDoor(string key)
+    {
+        var engine = Engine();
+        var raw = Marshal.StringToCoTaskMemUTF8(key.Trim());
+        IntPtr said;
+        try
+        {
+            said = engine.Open(raw, IntPtr.Zero);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(raw);
+        }
+        if (said == IntPtr.Zero)
+        {
+            throw new PairingRefusedException(Marshal.PtrToStringUTF8(engine.LastError()) ?? "the link was refused");
+        }
+        string text;
+        try
+        {
+            text = Marshal.PtrToStringUTF8(said) ?? "";
+        }
+        finally
+        {
+            engine.Free(said);
+        }
+        var doc = JsonNode.Parse(text);
+        var url = doc?["url"] is JsonValue u && u.TryGetValue<string>(out var us) ? us : null;
+        var token = doc?["token"] is JsonValue t && t.TryGetValue<string>(out var ts) ? ts : null;
+        if (string.IsNullOrEmpty(url) || string.IsNullOrEmpty(token))
+        {
+            throw new BentrixException("the engine library's link answered something that is not a door");
+        }
+        return (url, token);
+    }
+
+    /// <summary>Find the running application and get a token: (url, token). A key for another computer ("bxr_...") is carried by the engine library's link and needs no application here.</summary>
+    public static async Task<(string Url, string Token)> DiscoverAsync(string? agentsFolder = null, string? name = null, CancellationToken ct = default, string? key = null)
+    {
+        var presented = (string.IsNullOrWhiteSpace(key) ? Environment.GetEnvironmentVariable("BENTRIX_AGENT_KEY") : key)?.Trim();
+        if (IsRemoteKey(presented))
+        {
+            return LinkDoor(presented!);
+        }
+        var folder = agentsFolder ?? CurrentAgentsDir();
         var url = ReadEndpoint(folder);
-        return (url, await PairAsync(url, ReadSecret(folder), name ?? DefaultName(), ct));
+        // A key made on this computer (BENTRIX_AGENT_KEY) is the bearer itself: nothing is paired and local.secret is not read.
+        if (!string.IsNullOrEmpty(presented))
+        {
+            return (url, presented);
+        }
+        return (url, await PairAsync(url, ReadSecret(folder), name ?? DefaultName(), ct).ConfigureAwait(false));
     }
 }
