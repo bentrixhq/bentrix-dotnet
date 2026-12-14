@@ -21,7 +21,7 @@
   </ItemGroup>
   <PropertyGroup>
     <PackageId>Bentrix</PackageId>
-    <Version>0.3.906</Version>
+    <Version>0.3.1130</Version>
     <Authors>Bentrix</Authors>
     <Description>Bentrix for .NET: a workbench as one object - its orders, book, clock and state - over the Bentrix open on this computer (MCP, every capability of its catalogue) or the engine in your own process (Plus and Pro; the engine library is installed with Bentrix).</Description>
     <PackageProjectUrl>https://bentrix.net/en/docs/sdk/csharp/</PackageProjectUrl>
