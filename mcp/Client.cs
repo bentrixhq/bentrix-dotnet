@@ -42,7 +42,28 @@ public sealed class RpcException : BentrixException
 public sealed class ToolException : BentrixException
 {
     public string Tool { get; }
-    public ToolException(string tool, string message) : base($"{tool}: {message}") => Tool = tool;
+    /// <summary>The server's word for the kind (busy, expired, insufficient_scope...), when it gave one.</summary>
+    public string? Machine { get; }
+    public ToolException(string tool, string message, string? machine = null) : base($"{tool}: {message}")
+    {
+        Tool = tool;
+        Machine = machine;
+    }
+}
+
+/// <summary>
+/// A stream's clock went back behind its cursor (a laboratory's rewind): what came after it will come again. Watch ends with
+/// this rather than handing those items twice as if new; <see cref="Cursor"/> is where to read on from (<c>after</c>).
+/// </summary>
+public sealed class RewoundException : BentrixException
+{
+    public string Uri { get; }
+    public string? Cursor { get; }
+    public RewoundException(string uri, string? cursor) : base($"{uri}: the workbench's clock went back; read on from {cursor}")
+    {
+        Uri = uri;
+        Cursor = cursor;
+    }
 }
 
 public sealed class NotRunningException : BentrixException
@@ -154,8 +175,17 @@ public class Client : IDisposable, IAsyncDisposable, IDoor
         _token = token;
         SdkCatalogueVersion = catalogueVersion;
         _timeout = timeout ?? TimeSpan.FromSeconds(60);
-        _http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        _http = Dial(url);
+        _http.Timeout = Timeout.InfiniteTimeSpan;
     }
+
+    /// <summary>
+    /// A client for <paramref name="url"/>: an address of this computer is dialled directly. .NET takes a proxy from the
+    /// environment (HTTP_PROXY) and asks it for 127.0.0.1 too, so the token - and the pairing's secret - went to the proxy.
+    /// </summary>
+    internal static HttpClient Dial(string url) => Uri.TryCreate(url, UriKind.Absolute, out var u) && u.IsLoopback
+        ? new HttpClient(new HttpClientHandler { UseProxy = false })
+        : new HttpClient();
 
     /// <summary>Leave out what is null, so the server's own default applies.</summary>
     internal static JsonObject Plain(IDictionary<string, object?>? args)
@@ -245,11 +275,27 @@ public class Client : IDisposable, IAsyncDisposable, IDoor
         }
     }
 
+    /// <summary>
+    /// One request within its allowance. Past it, a <see cref="TimeoutException"/> that says the request may have been carried
+    /// out - an order may be in the book, and it is never sent again; a cancel of the caller's stays the caller's own.
+    /// </summary>
     private async Task<JsonNode?> RpcOnce(string method, JsonObject parameters, string? name, CancellationToken ct, TimeSpan? timeout)
     {
         using var timed = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timed.CancelAfter(timeout ?? _timeout);
-        ct = timed.Token;
+        var allowance = timeout ?? _timeout;
+        timed.CancelAfter(allowance);
+        try
+        {
+            return await Exchange(method, parameters, name, timed.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException(FormattableString.Invariant($"{(name is null ? method : $"{method} {name}")} did not answer in {allowance.TotalSeconds:0.###} s; it may have been carried out - read the book"));
+        }
+    }
+
+    private async Task<JsonNode?> Exchange(string method, JsonObject parameters, string? name, CancellationToken ct)
+    {
         var id = Interlocked.Increment(ref _id);
         parameters["_meta"] = new JsonObject
         {
@@ -340,7 +386,8 @@ public class Client : IDisposable, IAsyncDisposable, IDoor
         var text = string.Concat((res?["content"]?.AsArray() ?? new JsonArray()).Where(c => c?["type"]?.GetValue<string>() == "text").Select(c => c!["text"]!.GetValue<string>()));
         if (res?["isError"]?.GetValue<bool>() == true)
         {
-            throw new ToolException(name, text.Length > 0 ? text : "the tool failed");
+            var machine = res["_meta"]?["bentrix/machine"] is JsonValue m && m.TryGetValue<string>(out var word) ? word : null;
+            throw new ToolException(name, text.Length > 0 ? text : "the tool failed", machine);
         }
         if (res?["structuredContent"] is JsonNode structured)
         {
@@ -393,14 +440,35 @@ public class Client : IDisposable, IAsyncDisposable, IDoor
         }
     }
 
-    /// <summary>Items of a stream, forever: wait_for long-polls, a page is { items, next }.</summary>
+    /// <summary>A stream's page, asked again (five times, half a second apart) while Bentrix answers busy or expired.</summary>
+    private async Task<JsonNode?> StreamPage(Dictionary<string, object?> args, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return await CallAsync("wait_for", args, ct).ConfigureAwait(false);
+            }
+            catch (ToolException e) when (e.Machine is "busy" or "expired" && attempt < 4)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(500), ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Items of a stream, forever: wait_for long-polls, a page is { items, next }. A page saying rewound ends the stream with
+    /// <see cref="RewoundException"/> after its items, carrying the cursor to read on from.
+    /// </summary>
     public async IAsyncEnumerable<JsonNode?> Watch(string template, IDictionary<string, object?>? vars = null, string? after = null, int timeoutMs = 30000, [EnumeratorCancellation] CancellationToken ct = default)
     {
+        // The stream is read forever, so a wait that returns at once would ask the server again at once without end.
+        ArgumentOutOfRangeException.ThrowIfLessThan(timeoutMs, 1);
         var uri = ExpandTemplate(template, vars);
         var cursor = after;
         for (;;)
         {
-            var page = await CallAsync("wait_for", new Dictionary<string, object?> { ["uri"] = uri, ["timeout_ms"] = timeoutMs, ["after"] = cursor }, ct).ConfigureAwait(false);
+            var page = await StreamPage(new Dictionary<string, object?> { ["uri"] = uri, ["timeout_ms"] = timeoutMs, ["after"] = cursor }, ct).ConfigureAwait(false);
             foreach (var item in page?["items"]?.AsArray() ?? new JsonArray())
             {
                 yield return item?.DeepClone();
@@ -408,6 +476,10 @@ public class Client : IDisposable, IAsyncDisposable, IDoor
             if (page?["next"] is JsonValue next && next.TryGetValue<string>(out var n))
             {
                 cursor = n;
+            }
+            if (page?["rewound"] is JsonValue back && back.TryGetValue<bool>(out var went) && went)
+            {
+                throw new RewoundException(uri, cursor);
             }
         }
     }
@@ -582,7 +654,7 @@ public static class Discovery
     /// <summary>Present the secret to url/pair and answer the token. The secret travels in this one body.</summary>
     public static async Task<string> PairAsync(string url, string secret, string name, CancellationToken ct = default)
     {
-        using var http = new HttpClient();
+        using var http = Client.Dial(url);
         var body = new JsonObject { ["secret"] = secret, ["client"] = new JsonObject { ["name"] = name } };
         using var resp = await http.PostAsync(url.TrimEnd('/') + "/pair", new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"), ct).ConfigureAwait(false);
         JsonNode? doc = null;

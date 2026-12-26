@@ -72,6 +72,7 @@ public sealed class Local : IDisposable
     public JsonNode? Book(string bench)
     {
         var p = bench.Replace("bentrix://", "").Split('/');
+        if (p.Length < 4) throw new BentrixException("not a workbench: " + bench);
         return Read("trade_book", new Dictionary<string, string> { ["home"] = p[0], ["owner"] = p[1], ["bench"] = p[3] });
     }
 
